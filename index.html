@@ -67,7 +67,11 @@
           <div class="field"><div class="flabel">낱개</div><input id="ib-loose" class="num" inputmode="numeric" value="0" autocomplete="off"></div>
           <div class="field"><div class="flabel"><i class="no">3</i>유통기한 <span class="muted">선택</span></div><input id="ib-exp" class="exp" inputmode="numeric" maxlength="10" autocomplete="off" placeholder="YYMMDD"></div>
         </div>
-        <div class="hints"><div id="ib-total" class="hint"></div><div id="ib-exp-view" class="hint"></div></div>
+        <div id="ib-exp-view" class="hint exp-view"></div>
+        <div id="ib-tot" class="tot">
+          <span class="k">총수량</span><input id="ib-total" class="num" inputmode="numeric" autocomplete="off" placeholder="-"><span class="u">EA</span>
+          <span class="f"><span id="ib-tot-f"></span><button id="ib-tot-undo" class="undo hidden" type="button">↺ 자동 계산으로</button></span>
+        </div>
         <div class="field">
           <div class="flabel"><i class="no">4</i>적치빈 스캔 <span class="accent">스캔하면 바로 저장</span></div>
           <div class="row"><input id="ib-to" class="scan" inputmode="none" autocomplete="off" placeholder="적치빈 바코드 스캔"><button class="kbd" data-for="ib-to" type="button">⌨</button></div>

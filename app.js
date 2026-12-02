@@ -180,14 +180,15 @@ function parseExp(v) {
 
 function showExp(input, view) {
   const p = parseExp(input.value);
-  view.className = 'hint';
+  const base = view.classList.contains('exp-view') ? 'hint exp-view' : 'hint';
+  view.className = base;
   if (p.ok) {
     view.textContent = p.past ? `${p.date} · 유통기한 경과 ${-p.days}일` : `${p.date} · D-${p.days}`;
-    if (p.past) view.className = 'hint bad';
-    else if (p.days <= 30) view.className = 'hint warn';
+    if (p.past) view.className = base + ' bad';
+    else if (p.days <= 30) view.className = base + ' warn';
   } else {
     view.textContent = p.msg || '';
-    if (p.msg) view.className = 'hint bad';
+    if (p.msg) view.className = base + ' bad';
   }
   return p;
 }
@@ -199,7 +200,7 @@ function totalOf(box, loose, ipsu) {
 
 function qtyText(r) {
   if (r.type === '빈병합') return `${r.loose} EA`;
-  const t = r.total === '' || r.total == null ? '' : ` = ${r.total} EA`;
+  const t = r.total === '' || r.total == null ? '' : ` = ${r.total} EA${r.totalManual === 'Y' ? '(직접)' : ''}`;
   return `${r.box}박스 ${r.loose}낱개${t}`;
 }
 
@@ -362,7 +363,7 @@ async function pinVerifier(sabun, pin) {
 const toServer = r => ({
   id: r.id, time: r.time, center: r.center, type: r.type, sabun: r.sabun, name: r.name, device: r.device,
   jobId: r.jobId, from: r.from, barcode: r.barcode, item: r.item, itemName: r.itemName, box: r.box,
-  loose: r.loose, ipsu: r.ipsu, total: r.total, expiry: r.expiry, to: r.to, scanMode: r.scanMode, note: r.note
+  loose: r.loose, ipsu: r.ipsu, total: r.total, totalManual: r.totalManual || '', expiry: r.expiry, to: r.to, scanMode: r.scanMode, note: r.note
 });
 const jobToServer = j => ({
   id: j.id, center: j.center, from: j.from, sabun: j.sabun, name: j.name, start: j.start, end: j.end,
@@ -611,6 +612,7 @@ function ibLookup() {
   const code = norm($('ib-barcode').value);
   const info = $('ib-item');
   S.ibItem = null;
+  S.ibTot = { manual: false, stale: false };
   if (!code) { info.textContent = ''; return false; }
   const it = lookup(code);
   if (it) {
@@ -630,11 +632,31 @@ function ibLookup() {
   return true;
 }
 
-function ibTotal() {
+// 총수량(2026-12-02 시안 A): 평소에는 박스×입수+낱개 자동 계산. 칸을 눌러 고치면 그 값을 쓰고(주황색),
+// 고친 뒤 박스·낱개를 바꿔도 고친 값을 유지(저장할 때 확인창). ↺ 또는 칸을 비우면 다시 자동 계산
+// fromQty: 박스·낱개를 바꿔서 부른 경우 / noFill: 총수량 칸을 지우는 중이면 계산값을 바로 채우지 않음
+function ibTotal(fromQty, noFill) {
+  if (!S.ibTot) S.ibTot = { manual: false, stale: false };
   const box = intVal($('ib-box')), loose = intVal($('ib-loose'));
   const ipsu = S.ibItem ? S.ibItem.ipsu : 0;
-  const t = totalOf(box, loose, ipsu);
-  $('ib-total').textContent = !S.ibItem ? '' : t === '' ? `입수 미등록 · 박스 ${box}, 낱개 ${loose}` : `총 ${t} EA (${box}박스 × ${ipsu} + ${loose})`;
+  const calc = totalOf(box, loose, ipsu);
+  const el = $('ib-total');
+  if (fromQty === true && S.ibTot.manual) S.ibTot.stale = true;
+  if (!S.ibTot.manual && !noFill) el.value = !S.ibItem || calc === '' ? '' : String(calc);
+  const edited = S.ibTot.manual && norm(el.value) !== '' && intVal(el) !== calc;
+  $('ib-tot').classList.toggle('edited', edited);
+  $('ib-tot-undo').classList.toggle('hidden', !S.ibTot.manual);
+  $('ib-tot-f').textContent = !S.ibItem ? ''
+    : edited ? `직접 고침 (계산 ${calc === '' ? '없음' : calc})`
+    : S.ibTot.manual ? '직접 입력 (계산과 같음)'
+    : calc === '' ? '입수 미등록\n총수량을 직접 입력하세요'
+    : `자동 계산\n${box}박스 × ${ipsu} + ${loose}`;
+}
+
+function ibTotClear() {
+  S.ibTot = { manual: false, stale: false };
+  $('ib-total').value = '';
+  ibTotal();
 }
 
 async function ibSave() {
@@ -654,11 +676,32 @@ async function ibSave() {
   if (!to) return fail(toEl, '적치빈을 스캔하세요.');
   if (to === fc) return fail(toEl, '적치빈이 고정 이동셀과 같습니다.');
   if (!validCell(to)) return fail(toEl, `등록되지 않은 셀입니다: ${to}`);
+  const it = S.ibItem;
+  const totEl = $('ib-total'), calc = totalOf(box, loose, it.ipsu);
+  let total = calc, manual = false;
+  if (S.ibTot && S.ibTot.manual && norm(totEl.value) !== '') {
+    if (!/^[0-9]+$/.test(norm(totEl.value)) || intVal(totEl) < 1) return fail(totEl, '총수량을 1 이상 숫자로 입력하세요.');
+    if (intVal(totEl) > 9999999) return fail(totEl, '총수량이 너무 큽니다.');
+    if (intVal(totEl) !== calc) { total = intVal(totEl); manual = true; }
+  }
+  if (manual) {
+    const why = [];
+    if (S.ibTot.stale) why.push(`총수량을 고친 뒤 박스·낱개를 바꿨습니다.\n자동 계산(${calc === '' ? '입수 미등록' : calc + ' EA'}) 대신 고친 값 ${total} EA로 저장합니다.`);
+    if (calc !== '' && (total >= calc * 2 || total * 2 <= calc)) why.push(`총수량 ${total} EA가 계산값 ${calc} EA와 2배 이상 차이 납니다.`);
+    if (why.length) {
+      const btns = [{ label: `${total} EA로 저장 (고친 값)`, value: 'keep', cls: 'primary', primary: true }];
+      if (calc !== '') btns.push({ label: `${calc} EA로 저장 (자동 계산)`, value: 'calc', cls: 'orange' });
+      btns.push({ label: '취소 (총수량 다시 입력)', value: null });
+      const ch = await modal({ title: '총수량 확인', body: why.join('\n\n'), buttons: btns, column: true });
+      if (!ch) { focusSel(totEl); return; }
+      if (ch === 'calc') { total = calc; manual = false; }
+    }
+  }
   if (exp.past && !await confirmBox('유통기한 경과', `유통기한(${exp.date})이 이미 지났습니다. 그래도 저장할까요?`, '저장', 'red')) { focusSel(expEl); return; }
 
-  const it = S.ibItem;
   const rec = makeRecord({
     type: S.mode, from: fc, barcode: it.barcode, item: it.item, itemName: it.name, box, loose, ipsu: it.ipsu,
+    total, totalManual: manual ? 'Y' : '',
     expiry: exp.ok ? exp.date : '', to, scanMode: '', note: it.unknown ? '미등록바코드' : ''
   });
   await DB.put('records', rec);
@@ -666,8 +709,9 @@ async function ibSave() {
   beep(true);
   toast(`저장 완료: ${it.name || it.barcode} → ${to}`);
   bcEl.value = ''; boxEl.value = '1'; looseEl.value = '0'; expEl.value = ''; toEl.value = '';
-  $('ib-item').textContent = ''; $('ib-total').textContent = ''; $('ib-exp-view').textContent = '';
+  $('ib-item').textContent = ''; $('ib-exp-view').textContent = '';
   S.ibItem = null;
+  ibTotClear();
   refreshPending();
   renderRecent();
   focusSel(bcEl);
@@ -679,7 +723,7 @@ function makeRecord(o) {
   return Object.assign({
     id: uid(), time: new Date().toISOString(), center: S.center.code, sabun: S.user.sabun, name: S.user.name,
     device: S.deviceId, jobId: '', syncStatus: 'pending', createdAt: Date.now()
-  }, o, { ipsu, total: totalOf(o.box, o.loose, ipsu) });
+  }, o, { ipsu, total: o.totalManual === 'Y' ? o.total : totalOf(o.box, o.loose, ipsu), totalManual: o.totalManual === 'Y' ? 'Y' : '' });
 }
 
 /* ============================== 빈병합 ============================== */
@@ -1042,7 +1086,9 @@ async function serverRecordDialog(id) {
   const f = (label, key, mode) => `<label>${label}<input id="ed-${key}" inputmode="${mode || 'text'}" value="${esc(r[key])}" autocomplete="off"></label>`;
   const body = `<div class="info-pre">${esc(info)}</div>` +
     `<div class="row2">${f('박스수량', 'box', 'numeric')}${f('낱개수량', 'loose', 'numeric')}</div>` +
-    `<div class="row2">${f('입수', 'ipsu', 'numeric')}${f('유통기한(YYYY-MM-DD)', 'expiry', 'numeric')}</div>` +
+    `<div class="row2">${f('입수', 'ipsu', 'numeric')}${f('총수량 (비우면 자동 계산)', 'total', 'numeric')}</div>` +
+    (r.totalManual === 'Y' ? `<div class="hint warn">PDA에서 총수량을 직접 고친 기록입니다. 박스·낱개를 바꿔도 총수량은 유지되고, 총수량 칸을 비우면 자동 계산합니다.</div>` : '') +
+    `${f('유통기한(YYYY-MM-DD)', 'expiry', 'numeric')}` +
     `<div class="row2">${f('이동셀', 'from')}${f('적치셀', 'to')}</div>${f('비고', 'note')}`;
   const act = await modal({
     title: '기록 수정 (관리자)', html: true, body,
@@ -1053,8 +1099,9 @@ async function serverRecordDialog(id) {
       const token = await ensureToken(true);
       if (!token) return;
       const changes = {};
-      for (const k of ['box', 'loose', 'ipsu', 'from', 'to', 'note', 'expiry']) {
+      for (const k of ['box', 'loose', 'ipsu', 'total', 'from', 'to', 'note', 'expiry']) {
         let v = norm($('ed-' + k).value);
+        if (k === 'total' && v !== '' && !(/^[0-9]+$/.test(v) && Number(v) >= 1)) { toast('총수량은 1 이상 숫자로 입력하거나 비워 두세요.', 'err'); return; }
         if (k === 'from' || k === 'to') v = v.toUpperCase();
         if (k === 'expiry' && v) { const p = parseExp(v); if (!p.ok) { toast('유통기한: ' + p.msg, 'err'); return; } v = p.date; }
         if (String(r[k] == null ? '' : r[k]) !== v) changes[k] = v;
@@ -1085,7 +1132,7 @@ function downloadCsv() {
   if (!list.length) { toast('먼저 [서버 조회]를 하세요.', 'warn'); return; }
   const cols = [['작업시각', 'time'], ['센터', 'center'], ['구분', 'type'], ['작업자사번', 'sabun'], ['작업자명', 'name'],
     ['이동셀', 'from'], ['바코드', 'barcode'], ['아이템코드', 'item'], ['상품명', 'itemName'], ['박스수량', 'box'],
-    ['낱개수량', 'loose'], ['입수', 'ipsu'], ['총수량', 'total'], ['유통기한', 'expiry'], ['적치셀', 'to'],
+    ['낱개수량', 'loose'], ['입수', 'ipsu'], ['총수량', 'total'], ['총수량직접수정', 'totalManual'], ['유통기한', 'expiry'], ['적치셀', 'to'],
     ['스캔모드', 'scanMode'], ['비고', 'note'], ['상태', 'status'], ['기록ID', 'id']];
   const q = v => { const s = String(v == null ? '' : v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
   // 바코드·셀 코드는 엑셀이 숫자/날짜로 바꾸지 않도록 ="..." 형식
@@ -1178,12 +1225,23 @@ function bind() {
   }, knownBarcode);
   $('ib-barcode').addEventListener('input', () => {
     if (S.ibItem && S.ibItem.barcode === norm($('ib-barcode').value)) return;   // 늦게 온 같은 값
-    S.ibItem = null; $('ib-item').textContent = ''; $('ib-total').textContent = ''; });
+    S.ibItem = null; $('ib-item').textContent = ''; ibTotClear(); });
   onEnter($('ib-box'), () => focusSel($('ib-loose')));
   onEnter($('ib-loose'), () => focusSel($('ib-exp')));
   onEnter($('ib-exp'), () => { const p = showExp($('ib-exp'), $('ib-exp-view')); if (p.ok || p.empty) focusSel($('ib-to')); else fail($('ib-exp'), p.msg); });
   onScan($('ib-to'), ibSave, knownCell);
-  ['ib-box', 'ib-loose'].forEach(id => $(id).addEventListener('input', ibTotal));
+  ['ib-box', 'ib-loose'].forEach(id => $(id).addEventListener('input', () => ibTotal(true)));
+  const totEl = $('ib-total');
+  totEl.addEventListener('input', () => {
+    if (!S.ibTot) S.ibTot = { manual: false, stale: false };
+    S.ibTot.manual = norm(totEl.value) !== '';
+    S.ibTot.stale = false;
+    ibTotal(false, true);
+  });
+  totEl.addEventListener('focus', () => setTimeout(() => totEl.select(), 30));
+  totEl.addEventListener('blur', () => { if (norm(totEl.value) === '') ibTotal(); });
+  onEnter(totEl, () => focusSel($('ib-exp')));
+  $('ib-tot-undo').onclick = () => { S.ibTot = { manual: false, stale: false }; ibTotal(); };
   $('ib-exp').addEventListener('input', () => showExp($('ib-exp'), $('ib-exp-view')));
   $('ib-save').onclick = ibSave;
 
