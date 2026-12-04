@@ -4,17 +4,29 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <meta name="theme-color" content="#f5f4ef">
-<title>PDA 입고·빈병합</title>
+<title>PDA V2</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
 
+<!-- 아이콘 (코드로 그린 선 아이콘, 오프라인에서도 보임) -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-home" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-7 9 7"/><path d="M5.5 9.5V20h13V9.5"/><path d="M10 20v-5h4v5"/></symbol>
+    <symbol id="i-dom" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.5h11v9h-11z"/><path d="M13.5 9.5h4l3 3.2v2.8h-7"/><circle cx="6.5" cy="17.5" r="1.8"/><circle cx="16.5" cy="17.5" r="1.8"/><path d="M8 8.5v4M6.3 10.8L8 12.5l1.7-1.7"/></symbol>
+    <symbol id="i-ovs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 13.5h17l-2.2 5H5.7z"/><path d="M6.5 13.5v-4h11v4"/><path d="M10 9.5v-3h4v3"/><path d="M2.5 21c1.5 0 1.5-.8 3-.8s1.5.8 3 .8 1.5-.8 3-.8 1.5.8 3 .8 1.5-.8 3-.8 1.5.8 3 .8"/></symbol>
+    <symbol id="i-bin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3.5h5v5H3zM3 15.5h5v5H3z"/><path d="M8 6h2.5a2.5 2.5 0 0 1 2.5 2.5V12M8 18h2.5a2.5 2.5 0 0 0 2.5-2.5V12"/><path d="M15 9h6v6h-6z"/><path d="M13 12h2"/></symbol>
+    <symbol id="i-out" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4v12M6 4v12M9.5 4v12M12.5 4v8M15.5 4v5"/><circle cx="17" cy="16.5" r="4.5"/><path d="M15 16.6l1.4 1.4 2.6-2.7"/></symbol>
+  </defs>
+</svg>
+
 <!-- 상단바 -->
 <header id="topbar" class="hidden">
+  <button id="tb-home" class="home-btn hidden" type="button" aria-label="메뉴 화면"><svg><use href="#i-home"/></svg></button>
   <div class="tb-left">
-    <div class="tb-title">PDA 입고·빈병합</div>
+    <button id="tb-title" class="tb-title" type="button"><i id="tb-no" class="tb-no hidden"></i><span id="tb-name">PDA V2</span><span id="tb-dd" class="tb-dd hidden">▾</span></button>
     <div class="tb-sub"><span id="tb-user"></span> · <span id="tb-center"></span></div>
   </div>
   <div class="tb-right">
@@ -29,8 +41,8 @@
   <section id="scr-login" class="screen">
     <div class="login-box">
       <img class="logo" src="icons/mh_logo.png" alt="MODERN HOUSE">
-      <h1>PDA 입고·빈병합</h1>
-      <p class="muted">사번과 PIN으로 로그인하세요</p>
+      <h1>PDA V2</h1>
+      <p class="muted">국내·해외입고 · 병합이동 · 출고박스 검수<br>사번과 PIN으로 로그인하세요</p>
       <label>사번<input id="lg-sabun" inputmode="numeric" autocomplete="username" maxlength="20"></label>
       <label>PIN<input id="lg-pin" type="password" inputmode="numeric" autocomplete="current-password" maxlength="8"></label>
       <button id="lg-btn" class="btn primary big" type="button">로그인</button>
@@ -43,14 +55,18 @@
     </div>
   </section>
 
+  <!-- 메뉴 화면 (V2) -->
+  <section id="scr-home" class="screen hidden">
+    <div class="home-hello"><b>무엇을 할까요?</b>버튼을 누르면 해당 작업으로 이동합니다</div>
+    <div id="home-tiles" class="tiles"></div>
+    <div class="row2 home-foot">
+      <button id="home-records" class="btn" type="button">기록 조회</button>
+      <button id="home-sync" class="btn" type="button">업로드 / 마스터</button>
+    </div>
+  </section>
+
   <!-- 작업 -->
   <section id="scr-work" class="screen hidden">
-    <div class="mode-tabs">
-      <button type="button" data-mode="국내입고">국내입고</button>
-      <button type="button" data-mode="해외입고">해외입고</button>
-      <button type="button" data-mode="빈병합">빈병합</button>
-    </div>
-
     <!-- 국내/해외입고 -->
     <div id="pane-inbound" class="pane hidden ib-compact">
       <div class="card">
@@ -81,7 +97,7 @@
       <div class="recent"><div class="recent-title">최근 저장 (이 기기)</div><div id="ib-recent"></div></div>
     </div>
 
-    <!-- 빈병합 -->
+    <!-- 병합이동 (옛 이름 빈병합) -->
     <div id="pane-bin" class="pane hidden">
       <div class="steps">
         <div class="step" data-step="1"><small>1</small>이동셀 FROM</div>
@@ -141,6 +157,40 @@
       </div>
       <div class="recent"><div class="recent-title">최근 저장 (이 기기)</div><div id="bin-recent"></div></div>
     </div>
+
+    <!-- 출고박스 검수 -->
+    <div id="pane-out" class="pane hidden">
+      <div id="out-s1" class="card">
+        <div class="flabel"><i class="no">1</i>검수할 매장코드</div>
+        <input id="out-store" class="codebig" inputmode="numeric" maxlength="20" autocomplete="off" placeholder="0000">
+        <div id="out-store-info" class="iteminfo"></div>
+        <div class="hint">숫자 4자리 입력 또는 이 매장 박스 라벨 1장 스캔</div>
+        <button id="out-start" class="btn primary big" type="button">검수 시작</button>
+      </div>
+      <div id="out-s1-recent" class="recent"><div class="recent-title">최근 검수한 매장 (이 기기)</div><div id="out-stores" class="olist"></div></div>
+
+      <div id="out-s2" class="hidden">
+        <div class="storebar">
+          <div><div class="k">검수 매장</div><div id="out-code" class="code"></div><div id="out-name" class="nm"></div></div>
+          <button id="out-change" class="chg" type="button">매장 변경</button>
+        </div>
+        <div id="out-seg" class="seg">
+          <button type="button" data-lm="1장">라벨 1장</button>
+          <button type="button" data-lm="여러장">라벨 여러 장 (연속)</button>
+        </div>
+        <div class="row"><input id="out-scan" class="scan" inputmode="none" autocomplete="off" placeholder="박스 라벨 스캔"><button class="kbd" data-for="out-scan" type="button">⌨</button></div>
+        <div id="out-flash" class="flash hidden"></div>
+        <div id="out-box" class="boxcard hidden">
+          <div class="h"><span id="out-box-title">박스 스캔 중</span><span id="out-box-n">라벨 0장</span></div>
+          <div id="out-box-list" class="olist"></div>
+          <button id="out-box-done" class="btn orange big" type="button">박스 완료 →</button>
+        </div>
+        <div class="counts">
+          <div class="ok">일치(박스)<b id="oc-ok">0</b></div><div class="ng">불일치<b id="oc-ng">0</b></div><div>중복<b id="oc-dup">0</b></div>
+        </div>
+        <div class="recent"><div class="recent-title">최근 스캔 (이 매장 · 오늘)</div><div id="out-recent" class="olist"></div></div>
+      </div>
+    </div>
   </section>
 
   <!-- 기록 조회 -->
@@ -152,11 +202,11 @@
       </div>
       <div class="row2">
         <label class="mini">구분
-          <select id="rc-type"><option value="">전체</option><option>국내입고</option><option>해외입고</option><option>빈병합</option></select>
+          <select id="rc-type"><option value="">전체</option><option>국내입고</option><option>해외입고</option><option>병합이동</option><option value="출고검수">출고박스 검수</option></select>
         </label>
         <label class="mini" id="rc-worker-wrap">작업자 사번<input id="rc-worker" inputmode="numeric" placeholder="전체"></label>
       </div>
-      <label class="mini">검색 (바코드·아이템·상품명·셀)<input id="rc-q" autocomplete="off"></label>
+      <label class="mini">검색 (바코드·아이템·상품명·셀·매장)<input id="rc-q" autocomplete="off"></label>
       <label class="mini check hidden" id="rc-deleted-wrap"><input id="rc-deleted" type="checkbox"> 삭제된 기록 포함</label>
       <div class="row2">
         <button id="rc-search" class="btn primary" type="button">서버 조회</button>
@@ -171,17 +221,41 @@
   </section>
 </main>
 
+<!-- 작업 바꾸기 (상단 제목 누름) -->
+<div id="switch" class="overlay hidden">
+  <div class="switch-sheet">
+    <div class="sw-h">작업 바꾸기</div>
+    <div id="switch-list"></div>
+    <button type="button" class="sw-home" data-go="home">⌂ 메뉴 화면으로</button>
+  </div>
+</div>
+
 <!-- 메뉴 -->
 <div id="menu" class="overlay hidden">
   <div class="menu-panel">
     <div class="menu-user" id="menu-user"></div>
-    <button type="button" data-menu="work" class="menu-item" id="menu-work">작업 화면</button>
+    <button type="button" data-menu="home" class="menu-item" id="menu-home">⌂ 메뉴 화면</button>
+    <div id="menu-modes"></div>
+    <div class="menu-g">기타</div>
     <button type="button" data-menu="records" class="menu-item">기록 조회</button>
     <button type="button" data-menu="sync" class="menu-item" id="menu-sync">지금 업로드 / 마스터 받기</button>
     <button type="button" data-menu="info" class="menu-item">기기·마스터 정보</button>
     <button type="button" data-menu="logout" class="menu-item danger">로그아웃</button>
     <button type="button" data-menu="close" class="menu-item muted">닫기</button>
   </div>
+</div>
+
+<!-- 출고검수 경고 (화면 전체, [확인]을 손으로 눌러야 닫힘) -->
+<div id="out-alarm" class="alarm hidden">
+  <div class="al-ic">✖</div>
+  <div id="al-title" class="al-t">다른 매장 박스!</div>
+  <div id="al-cmp" class="al-cmp">
+    <div><span>검수 매장</span><b id="al-store"></b></div>
+    <div><span>스캔한 박스</span><b id="al-label"></b></div>
+  </div>
+  <div id="al-bc" class="al-bc"></div>
+  <button id="al-ok" class="al-go" type="button" tabindex="-1">확인 (적치 오류)</button>
+  <div id="al-sub" class="al-sub">확인을 누르기 전에는 스캔되지 않습니다</div>
 </div>
 
 <!-- 공용 대화상자 -->

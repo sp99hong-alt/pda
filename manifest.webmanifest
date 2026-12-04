@@ -1,6 +1,6 @@
 {
-  "name": "PDA 입고·빈병합",
-  "short_name": "PDA입고",
+  "name": "PDA V2",
+  "short_name": "PDA V2",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",

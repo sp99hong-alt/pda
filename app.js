@@ -1,16 +1,28 @@
 'use strict';
-/* PDA 입고·빈병합 - 오프라인 우선 웹앱
+/* PDA V2 (국내입고·해외입고·병합이동·출고박스 검수) - 오프라인 우선 웹앱
  * 기록은 PDA(IndexedDB)에 먼저 저장하고, 와이파이 구역에서 [업로드]하면 Google 시트로 전송합니다. */
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '2.0.0';
 const CFG = window.PDA_CONFIG || {};
 const $ = id => document.getElementById(id);
 const TYPES_INBOUND = ['국내입고', '해외입고'];
+// 2026-12-04 V2: 메뉴 화면에서 고르는 작업 4개. '빈병합'은 '병합이동'으로 이름이 바뀜(예전 기록도 같은 것으로 봄)
+const MODES = [
+  { k: '국내입고', n: 1, label: '국내입고', icon: 'i-dom' },
+  { k: '해외입고', n: 2, label: '해외입고', icon: 'i-ovs' },
+  { k: '병합이동', n: 3, label: '병합이동', icon: 'i-bin' },
+  { k: '출고검수', n: 4, label: '출고박스 검수', icon: 'i-out' }
+];
+const OUT = '출고검수';
+const LEGACY_TYPE = { '빈병합': '병합이동' };
+const normType = ty => LEGACY_TYPE[ty] || ty;
+const modeOf = k => MODES.find(m => m.k === k);
 
 const S = {
   user: null, center: null, master: null, bcMap: new Map(), deviceId: '', deviceSalt: '',
   mode: null, ibItem: null, lastExp: {},
   bin: { step: 1, job: null, scanMode: '단건', basket: [], pending: null, item: null },
+  out: { store: '', storeName: '', labelMode: '1장', box: null, alarm: false },
   syncing: false, rcTab: 'local', serverRecs: [], screen: 'login'
 };
 
@@ -199,19 +211,20 @@ function totalOf(box, loose, ipsu) {
 }
 
 function qtyText(r) {
-  if (r.type === '빈병합') return `${r.loose} EA`;
+  if (normType(r.type) === '병합이동') return `${r.loose} EA`;
   const t = r.total === '' || r.total == null ? '' : ` = ${r.total} EA${r.totalManual === 'Y' ? '(직접)' : ''}`;
   return `${r.box}박스 ${r.loose}낱개${t}`;
 }
 
 /* ============================== 마스터 ============================== */
 
-const EMPTY_MASTER = { centers: [], barcodes: [], locations: {}, activeUsers: [], config: {}, syncedAt: '' };
+const EMPTY_MASTER = { centers: [], barcodes: [], locations: {}, activeUsers: [], stores: [], config: {}, syncedAt: '' };
 
 const hasBarcodes = () => (S.master.barcodes || []).length > 0 && !!S.master.bcVer;
 
 // S.bcMulti: 한 바코드가 여러 품목에 걸린 경우(바코드 → 품목 목록). 스캔할 때 고르게 함
 function buildMaps() {
+  S.storeMap = new Map((S.master.stores || []).map(x => [String(x[0]), String(x[1] || '')]));
   S.bcMap = new Map();
   S.bcMulti = new Map();
   S.pick = null;
@@ -263,6 +276,7 @@ async function saveMaster(m) {
   S.master = Object.assign({}, EMPTY_MASTER, m, { barcodes, bcVer });
   await DB.kvSet('master', Object.assign({}, S.master, { barcodes: null }));
   if (bcChanged) { await DB.kvSet('barcodes', barcodes); buildMaps(); }
+  else S.storeMap = new Map((S.master.stores || []).map(x => [String(x[0]), String(x[1] || '')]));
   // 사용 중지된 사용자의 오프라인 로그인 정보 삭제, 이름·역할·센터 갱신
   const vers = await DB.kvGet('verifiers', {});
   const active = new Map((S.master.activeUsers || []).map(u => [u.s, u]));
@@ -360,8 +374,12 @@ async function pinVerifier(sabun, pin) {
 
 /* ============================== 업로드(동기화) ============================== */
 
-const toServer = r => ({
-  id: r.id, time: r.time, center: r.center, type: r.type, sabun: r.sabun, name: r.name, device: r.device,
+const toServer = r => r.type === OUT ? ({
+  id: r.id, time: r.time, center: r.center, type: OUT, sabun: r.sabun, name: r.name, device: r.device, store: r.store,
+  storeName: r.storeName, labelStore: r.labelStore, floor: r.floor, barcode: r.barcode, result: r.result, boxId: r.boxId,
+  seq: r.seq, labelMode: r.labelMode, note: r.note || ''
+}) : ({
+  id: r.id, time: r.time, center: r.center, type: normType(r.type), sabun: r.sabun, name: r.name, device: r.device,
   jobId: r.jobId, from: r.from, barcode: r.barcode, item: r.item, itemName: r.itemName, box: r.box,
   loose: r.loose, ipsu: r.ipsu, total: r.total, totalManual: r.totalManual || '', expiry: r.expiry, to: r.to, scanMode: r.scanMode, note: r.note
 });
@@ -528,14 +546,14 @@ function applyRoleUI() {
   $('tb-center').textContent = S.center ? (S.center.name || S.center.code) : '전체';
   $('menu-user').innerHTML = `<b>${esc(u.name)}</b> · ${esc(u.sabun)}<br><span class="muted">${esc(u.role)} · ${esc(S.center ? S.center.name : '전체')}</span>`;
   const canWork = u.role !== '조회자';
-  $('menu-work').classList.toggle('hidden', !canWork);
+  $('menu-home').classList.toggle('hidden', !canWork);
+  $('menu-modes').classList.toggle('hidden', !canWork);
   $('rc-worker-wrap').classList.toggle('hidden', u.role === '작업자');
   $('rc-deleted-wrap').classList.toggle('hidden', u.role !== '관리자');
   $('rc-csv').classList.toggle('hidden', u.role !== '관리자');
   refreshPending();
   if (canWork) {
-    showScreen('work');
-    setMode(localStorage.getItem('pda.mode') || '국내입고');
+    showScreen('home');   // V2: 로그인하면 항상 메뉴 화면부터
   } else {
     S.rcTab = 'server';
     showScreen('records');
@@ -544,11 +562,12 @@ function applyRoleUI() {
 
 async function logout(force) {
   if (!force && S.bin.job && (S.bin.basket.length || S.bin.pending)) {
-    if (!await confirmBox('로그아웃', '저장하지 않은 빈병합 상품이 있습니다. 그래도 로그아웃할까요?', '로그아웃', 'red')) return;
+    if (!await confirmBox('로그아웃', '저장하지 않은 병합이동 상품이 있습니다. 그래도 로그아웃할까요?', '로그아웃', 'red')) return;
   }
   localStorage.removeItem('pda.session');
   S.user = null; S.center = null;
   S.bin = { step: 1, job: null, scanMode: '단건', basket: [], pending: null, item: null };
+  S.out = { store: '', storeName: '', labelMode: '1장', box: null, alarm: false };
   $('topbar').classList.add('hidden');
   $('menu').classList.add('hidden');
   showScreen('login');
@@ -576,20 +595,101 @@ function idleCheck() {
 
 function showScreen(name) {
   S.screen = name;
-  ['login', 'work', 'records'].forEach(n => $('scr-' + n).classList.toggle('hidden', n !== name));
+  ['login', 'home', 'work', 'records'].forEach(n => $('scr-' + n).classList.toggle('hidden', n !== name));
+  const work = name === 'work';
+  if (!work) delete document.body.dataset.mode;
+  $('tb-home').classList.toggle('hidden', name === 'home' || name === 'login' || (S.user && S.user.role === '조회자'));
+  $('tb-no').classList.toggle('hidden', !work);
+  $('tb-dd').classList.toggle('hidden', !work);
+  $('tb-name').textContent = work && modeOf(S.mode) ? modeOf(S.mode).label : name === 'records' ? '기록 조회' : 'PDA V2';
+  if (work && modeOf(S.mode)) $('tb-no').textContent = modeOf(S.mode).n;
   if (name === 'records') initRecords();
+  if (name === 'home') renderHome();
+  window.scrollTo(0, 0);
 }
 
 function setMode(mode) {
-  if (!['국내입고', '해외입고', '빈병합'].includes(mode)) mode = '국내입고';
+  mode = normType(mode);
+  if (!modeOf(mode)) mode = '국내입고';
   S.mode = mode;
-  document.body.dataset.mode = mode;
   localStorage.setItem('pda.mode', mode);
-  document.querySelectorAll('.mode-tabs button').forEach(b => b.classList.toggle('on', b.dataset.mode === mode));
+  showScreen('work');
+  document.body.dataset.mode = mode;
   const inbound = TYPES_INBOUND.includes(mode);
   $('pane-inbound').classList.toggle('hidden', !inbound);
-  $('pane-bin').classList.toggle('hidden', inbound);
-  if (inbound) ibEnter(); else binEnter();
+  $('pane-bin').classList.toggle('hidden', mode !== '병합이동');
+  $('pane-out').classList.toggle('hidden', mode !== OUT);
+  if (inbound) ibEnter(); else if (mode === OUT) outEnter(); else binEnter();
+}
+
+/* ============================== 메뉴 화면·이동 (V2) ============================== */
+
+const todayKey = () => todayStr();
+const localDay = iso => { const d = new Date(iso); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+
+async function renderHome() {
+  if (!S.user) return;
+  const today = todayKey();
+  const mine = (await DB.all('records')).filter(r => r.sabun === S.user.sabun && localDay(r.time) === today);
+  const last = normType(localStorage.getItem('pda.mode') || '');
+  $('home-tiles').innerHTML = MODES.map(m => {
+    let s;
+    if (m.k === OUT) {
+      const boxes = new Set(mine.filter(r => r.type === OUT && r.result === '일치').map(r => r.boxId)).size;
+      s = `오늘 <b>${boxes}</b>박스` + (S.out.store ? ` · <span class="w">${esc(S.out.store)} 검수 중</span>` : '');
+    } else {
+      s = `오늘 <b>${mine.filter(r => normType(r.type) === m.k).length}</b>건`;
+      if (m.k === '병합이동' && S.bin.basket.length) s += ` · <span class="w">장바구니 ${S.bin.basket.length}</span>`;
+    }
+    return `<button type="button" class="tile c-${m.k}${m.k === last ? ' last' : ''}" data-go="${m.k}">` +
+      `<span class="top"><span class="n">${m.n}</span><span class="ic"><svg><use href="#${m.icon}"/></svg></span></span>` +
+      `<span class="t">${m.label}</span><span class="s">${s}</span></button>`;
+  }).join('');
+}
+
+function renderModeLists() {
+  $('switch-list').innerHTML = MODES.map(m => `<button type="button" class="sw-o c-${m.k}${m.k === S.mode && S.screen === 'work' ? ' cur' : ''}" data-go="${m.k}">` +
+    `<span class="ic"><svg><use href="#${m.icon}"/></svg></span>${m.n} ${m.label}${m.k === S.mode && S.screen === 'work' ? '<span class="ck">지금 작업 ✔</span>' : ''}</button>`).join('');
+  $('menu-modes').innerHTML = '<div class="menu-g">작업</div>' + MODES.map(m =>
+    `<button type="button" class="menu-item${m.k === S.mode && S.screen === 'work' ? ' cur' : ''}" data-go="${m.k}">${m.n} ${m.label}</button>`).join('');
+}
+
+// 작업 화면을 떠나도 되는지. 입고는 저장 안 한 입력이 있으면 확인. 병합이동 장바구니·출고검수 진행 중 박스는 그대로 남겨 둠
+async function canLeave(target) {
+  if (S.screen !== 'work' || !TYPES_INBOUND.includes(S.mode)) return true;
+  const bc = norm($('ib-barcode').value);
+  if (!bc && !S.ibItem) return true;
+  const it = S.ibItem;
+  const what = it ? `${it.name || it.barcode} · ${$('ib-box').value || 0}박스 ${$('ib-loose').value || 0}낱개` : `바코드 ${bc}`;
+  const v = await modal({
+    title: '저장하지 않은 입력이 있습니다', body: `${what}\n저장하지 않고 ${target}(으)로 이동할까요?`, column: true,
+    buttons: [{ label: '돌아가서 마저 저장', value: false, cls: 'primary', primary: true }, { label: '입력 버리고 이동', value: true, cls: 'red' }]
+  });
+  if (!v) { focusSel($('ib-barcode').value ? $('ib-to') : $('ib-barcode')); return false; }
+  ibReset();
+  return true;
+}
+
+async function goMode(k) {
+  $('switch').classList.add('hidden');
+  $('menu').classList.add('hidden');
+  if (S.screen === 'work' && S.mode === normType(k)) { setMode(k); return; }
+  if (!await canLeave(modeOf(normType(k)) ? modeOf(normType(k)).label : k)) return;
+  setMode(k);
+}
+
+async function goHome() {
+  $('switch').classList.add('hidden');
+  $('menu').classList.add('hidden');
+  if (!S.user || S.user.role === '조회자') { if (S.user) showScreen('records'); return; }
+  if (!await canLeave('메뉴 화면')) return;
+  showScreen('home');
+}
+
+function openSwitch() {
+  if (S.screen !== 'work') return;
+  renderModeLists();
+  $('switch').classList.remove('hidden');
 }
 
 function fixedCell() {
@@ -718,6 +818,13 @@ async function ibSave() {
   trySyncSoon();
 }
 
+function ibReset() {
+  $('ib-barcode').value = ''; $('ib-box').value = '1'; $('ib-loose').value = '0'; $('ib-exp').value = ''; $('ib-to').value = '';
+  $('ib-item').textContent = ''; $('ib-exp-view').textContent = '';
+  S.ibItem = null;
+  ibTotClear();
+}
+
 function makeRecord(o) {
   const ipsu = Number(o.ipsu) || 0;
   return Object.assign({
@@ -726,7 +833,7 @@ function makeRecord(o) {
   }, o, { ipsu, total: o.totalManual === 'Y' ? o.total : totalOf(o.box, o.loose, ipsu), totalManual: o.totalManual === 'Y' ? 'Y' : '' });
 }
 
-/* ============================== 빈병합 ============================== */
+/* ============================== 병합이동 (옛 이름 빈병합) ============================== */
 
 async function binEnter() {
   if (!S.bin.job) {
@@ -739,6 +846,9 @@ async function binEnter() {
     } else {
       S.bin.step = 1;
     }
+  } else if (S.bin.basket.length || S.bin.pending) {
+    const n = S.bin.basket.length || 1;
+    toast(`[${S.bin.job.from}] 저장하지 않은 상품 ${n}개 품목이 남아 있습니다.`, 'warn');
   }
   binRender();
   renderRecent();
@@ -813,7 +923,7 @@ function binLookup() {
   return S.bin.item;
 }
 
-// 빈병합 유통기한 확인. 반환: {ok, date} / 실패 시 null
+// 병합이동 유통기한 확인. 반환: {ok, date} / 실패 시 null
 async function binExpCheck() {
   const el = $('bin-exp');
   const p = parseExp(el.value);
@@ -905,7 +1015,7 @@ async function binSave() {
   if (mixed.length && !await confirmBox('유통기한 혼적 경고', `[${to}] 셀에 유통기한이 다른 같은 상품이 섞입니다.\n\n${mixed.join('\n')}\n\n그래도 적치할까요?`, '적치', 'red')) { focusSel(toEl); return; }
 
   const recs = items.map(x => makeRecord({
-    type: '빈병합', jobId: b.job.id, from: b.job.from, barcode: x.barcode, item: x.item, itemName: x.name,
+    type: '병합이동', jobId: b.job.id, from: b.job.from, barcode: x.barcode, item: x.item, itemName: x.name,
     box: 0, loose: x.qty, ipsu: x.ipsu, expiry: x.expiry, to, scanMode: b.scanMode, note: x.unknown ? '미등록바코드' : ''
   }));
   await DB.putMany('records', recs);
@@ -978,6 +1088,14 @@ function recCard(r, opts = {}) {
   const st = r.syncStatus;
   const stBadge = st ? `<span class="badge ${st}">${st === 'pending' ? '미전송' : st === 'rejected' ? '거부' : '전송완료'}</span>` : '';
   const svBadge = !st && r.status && r.status !== '정상' ? `<span class="badge ${esc(r.status)}">${esc(r.status)}</span>` : '';
+  if (r.type === OUT) {
+    const lab = r.result === '불일치' ? `<span class="ngc">${esc(r.labelStore)}</span>` : esc(r.labelStore);
+    return `<div class="rec t-${OUT}${r.status === '삭제' ? ' del' : ''}" data-id="${esc(r.id)}" data-src="${opts.src || ''}">` +
+      `<div class="l1"><span><span class="badge ${OUT}">출고검수</span> <span class="nm">${esc(r.store)} ${esc(r.storeName || '')}</span> <span class="tag ${esc(r.result)}">${esc(r.result)}</span></span>${stBadge}${svBadge}</div>` +
+      `<div class="l2">${esc(fmtTime(r.time))} · 라벨 ${lab}${r.floor ? ' · ' + esc(r.floor) : ''} · ${esc(r.barcode)}${r.labelMode === '여러장' ? ' · 여러장 ' + esc(r.seq) + '번' : ''}` +
+      `${opts.showWorker ? ' · ' + esc(r.name || r.sabun) : ''}${r.error ? '<br><span class="rej">거부: ' + esc(r.error) + '</span>' : ''}</div></div>`;
+  }
+  r = Object.assign({}, r, { type: normType(r.type) });
   return `<div class="rec t-${esc(r.type)}${r.status === '삭제' ? ' del' : ''}" data-id="${esc(r.id)}" data-src="${opts.src || ''}">` +
     `<div class="l1"><span><span class="badge ${esc(r.type)}">${esc(r.type)}</span> <span class="nm">${esc(r.itemName || r.barcode)}</span></span>${stBadge}${svBadge}</div>` +
     `<div class="l2">${esc(fmtTime(r.time))} · ${esc(r.from)} → ${esc(r.to)} · ${esc(qtyText(r))}${r.expiry ? ' · 유통 ' + esc(r.expiry) : ''}` +
@@ -986,10 +1104,11 @@ function recCard(r, opts = {}) {
 
 async function renderRecent() {
   if (!S.user || S.screen !== 'work') return;
+  if (S.mode === OUT) { outRender(); return; }
   const inbound = TYPES_INBOUND.includes(S.mode);
   const box = $(inbound ? 'ib-recent' : 'bin-recent');
   const list = (await DB.all('records'))
-    .filter(r => r.sabun === S.user.sabun && r.type === S.mode)
+    .filter(r => r.sabun === S.user.sabun && normType(r.type) === S.mode)
     .sort((a, b) => b.time.localeCompare(a.time)).slice(0, 8);
   box.innerHTML = list.length ? list.map(r => recCard(r, { src: 'local' })).join('') : '<div class="empty">저장한 기록이 없습니다.</div>';
 }
@@ -998,7 +1117,7 @@ async function localRecordDialog(id) {
   const r = await DB.get('records', id);
   if (!r) return;
   const canCancel = r.syncStatus !== 'uploaded' && (r.sabun === S.user.sabun || S.user.role === '관리자');
-  const body = `${r.type} · ${r.itemName || ''}\n바코드 ${r.barcode}  아이템 ${r.item || '-'}\n${r.from} → ${r.to}\n수량 ${qtyText(r)}\n유통기한 ${r.expiry || '-'}\n작업자 ${r.name} · ${fmtTime(r.time)}\n상태 ${r.syncStatus === 'pending' ? '미전송' : r.syncStatus === 'rejected' ? '거부: ' + r.error : '전송완료'}`;
+  const body = r.type === OUT ? outInfo(r) + `\n상태 ${r.syncStatus === 'pending' ? '미전송' : r.syncStatus === 'rejected' ? '거부: ' + r.error : '전송완료'}` : `${normType(r.type)} · ${r.itemName || ''}\n바코드 ${r.barcode}  아이템 ${r.item || '-'}\n${r.from} → ${r.to}\n수량 ${qtyText(r)}\n유통기한 ${r.expiry || '-'}\n작업자 ${r.name} · ${fmtTime(r.time)}\n상태 ${r.syncStatus === 'pending' ? '미전송' : r.syncStatus === 'rejected' ? '거부: ' + r.error : '전송완료'}`;
   const btns = [{ label: '닫기', value: false }];
   if (canCancel) btns.push({ label: '이 기록 취소', value: true, cls: 'red' });
   if (!await modal({ title: '기록 상세 (이 기기)', body, buttons: btns })) return;
@@ -1075,9 +1194,32 @@ async function searchServer() {
   }
 }
 
+function outInfo(r) {
+  return `출고박스 검수 · ${r.result}\n검수 매장 ${r.store} ${r.storeName || ''}\n라벨 매장 ${r.labelStore}${r.floor ? ' · ' + r.floor : ''}\n바코드 ${r.barcode}\n` +
+    `라벨 ${r.labelMode === '여러장' ? '여러 장 중 ' + r.seq + '번' : '1장'} · 박스번호 ${r.boxId}\n작업자 ${r.name}${r.sabun ? '(' + r.sabun + ')' : ''} · ${typeof r.time === 'string' && r.time.indexOf('T') > 0 ? fmtTime(r.time) : r.time}`;
+}
+
 async function serverRecordDialog(id) {
   const r = S.serverRecs.find(x => x.id === id);
   if (!r) return;
+  if (r.type === OUT) {
+    const info = outInfo(r) + `\n업로드 ${r.uploadedAt}\n상태 ${r.status}${r.editor ? ' · ' + r.editor + ' ' + r.editedAt : ''}${r.note ? '\n비고 ' + r.note : ''}`;
+    if (S.user.role !== '관리자' || r.status === '삭제') { await modal({ title: '검수 기록 상세', body: info }); return; }
+    const act = await modal({ title: '검수 기록 (관리자)', body: info, buttons: [{ label: '닫기', value: null }, { label: '삭제', value: 'del', cls: 'red' }] });
+    if (act !== 'del') return;
+    try {
+      const reason = await promptBox('검수 기록 삭제', '삭제 사유를 입력하세요. (변경이력에 남습니다)', { okLabel: '삭제' });
+      if (!reason || !norm(reason)) return;
+      const token = await ensureToken(true);
+      if (!token) return;
+      await api('remove', { token, id, type: OUT, reason: norm(reason) });
+      r.status = '삭제';
+      toast('삭제 처리했습니다.');
+      if (!$('rc-deleted').checked) S.serverRecs = S.serverRecs.filter(x => x.id !== id);
+      renderRecords();
+    } catch (e) { toast(e.message, 'err'); }
+    return;
+  }
   const info = `${r.type} · ${r.itemName || ''}\n바코드 ${r.barcode}  아이템 ${r.item || '-'}\n${r.from} → ${r.to}\n수량 ${qtyText(r)}\n유통기한 ${r.expiry || '-'}\n작업자 ${r.name}(${r.sabun}) · ${r.time}\n업로드 ${r.uploadedAt}\n상태 ${r.status}${r.editor ? ' · ' + r.editor + ' ' + r.editedAt : ''}${r.note ? '\n비고 ' + r.note : ''}`;
   if (S.user.role !== '관리자' || r.status === '삭제') {
     await modal({ title: '기록 상세', body: info });
@@ -1130,18 +1272,21 @@ async function serverRecordDialog(id) {
 function downloadCsv() {
   const list = S.serverRecs;
   if (!list.length) { toast('먼저 [서버 조회]를 하세요.', 'warn'); return; }
-  const cols = [['작업시각', 'time'], ['센터', 'center'], ['구분', 'type'], ['작업자사번', 'sabun'], ['작업자명', 'name'],
+  const onlyOut = list.every(r => r.type === OUT);
+  const cols = onlyOut ? [['검수시각', 'time'], ['센터', 'center'], ['작업자사번', 'sabun'], ['작업자명', 'name'], ['검수매장', 'store'],
+    ['검수매장명', 'storeName'], ['라벨매장', 'labelStore'], ['층', 'floor'], ['바코드', 'barcode'], ['결과', 'result'], ['박스번호', 'boxId'],
+    ['라벨순번', 'seq'], ['라벨구분', 'labelMode'], ['비고', 'note'], ['상태', 'status'], ['검수ID', 'id']] : [['작업시각', 'time'], ['센터', 'center'], ['구분', 'type'], ['작업자사번', 'sabun'], ['작업자명', 'name'],
     ['이동셀', 'from'], ['바코드', 'barcode'], ['아이템코드', 'item'], ['상품명', 'itemName'], ['박스수량', 'box'],
     ['낱개수량', 'loose'], ['입수', 'ipsu'], ['총수량', 'total'], ['총수량직접수정', 'totalManual'], ['유통기한', 'expiry'], ['적치셀', 'to'],
     ['스캔모드', 'scanMode'], ['비고', 'note'], ['상태', 'status'], ['기록ID', 'id']];
   const q = v => { const s = String(v == null ? '' : v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
   // 바코드·셀 코드는 엑셀이 숫자/날짜로 바꾸지 않도록 ="..." 형식
-  const textKeys = new Set(['barcode', 'item', 'from', 'to', 'sabun']);
+  const textKeys = new Set(['barcode', 'item', 'from', 'to', 'sabun', 'store', 'labelStore', 'boxId']);
   const lines = [cols.map(c => c[0]).join(',')].concat(list.map(r => cols.map(([, k]) => textKeys.has(k) && r[k] !== '' ? q(`="${r[k]}"`) : q(r[k])).join(',')));
   const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `PDA기록_${$('rc-from').value}_${$('rc-to').value}.csv`;
+  a.download = `PDA${onlyOut ? '출고검수' : '기록'}_${$('rc-from').value}_${$('rc-to').value}.csv`;
   document.body.appendChild(a);
   a.click();
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
@@ -1158,8 +1303,8 @@ async function showInfo() {
   await modal({
     title: '기기·마스터 정보',
     body: `앱 버전 ${APP_VERSION}\n기기 ID ${S.deviceId}\n서버 ${apiUrl() ? '설정됨' : '미설정'}\n\n` +
-      `마스터 받은 시각 ${m.syncedAt || '-'}\n바코드 ${(m.barcodes || []).length}건 · 센터 ${(m.centers || []).length}곳 · 로케이션 ${locCount}건\n` +
-      `미등록 바코드 허용 ${m.config && m.config.allowUnknownBarcode ? 'Y' : 'N'} · 빈병합 유통기한 필수 ${m.config && m.config.binExpiryRequired ? 'Y' : 'N'}\n\n` +
+      `마스터 받은 시각 ${m.syncedAt || '-'}\n바코드 ${(m.barcodes || []).length}건 · 센터 ${(m.centers || []).length}곳 · 로케이션 ${locCount}건 · 매장 ${(m.stores || []).length}곳\n` +
+      `미등록 바코드 허용 ${m.config && m.config.allowUnknownBarcode ? 'Y' : 'N'} · 병합이동 유통기한 필수 ${m.config && m.config.binExpiryRequired ? 'Y' : 'N'}\n\n` +
       `마지막 업로드 ${last ? new Date(last).toLocaleString('ko-KR') : '-'}\n` +
       `미전송 ${all.filter(r => r.syncStatus === 'pending').length}건 · 거부 ${all.filter(r => r.syncStatus === 'rejected').length}건 · 전송완료(보관) ${all.filter(r => r.syncStatus === 'uploaded').length}건\n` +
       `셀작업 진행중 ${jobs.filter(j => !j.closed).length} · 미전송 ${jobs.filter(j => j.closed && !j.uploaded).length}`
@@ -1176,6 +1321,265 @@ async function serverSettings() {
   toast('서버 주소를 저장했습니다.');
 }
 
+/* ============================== 출고박스 검수 (V2) ==============================
+ * 박스 라벨(Code128) 예: R29281H2604561 = R + 매장 4자리(2928) + 층(1H, 2H) + 고유번호. 라벨 글자처럼 하이픈이 섞여 와도 읽음
+ * 검수 매장과 같으면 초록·짧은 삑, 다르면 화면 전체 빨강·경고음·진동 → [확인 (적치 오류)]을 손으로 눌러야 다음 스캔
+ * 같은 라벨을 다시 찍으면 '이미 검수한 박스'(박스 수에 안 더함, 시트에는 '중복'으로 남김)
+ * 라벨 여러 장 박스: [라벨 여러 장]에서 연속 스캔 → [박스 완료] → 자동으로 [라벨 1장]으로 돌아옴 */
+
+function parseLabel(v) {
+  const code = norm(v).toUpperCase().replace(/[^0-9A-Z]/g, '');
+  const m = /^R(\d{4})(\d{1,2}H)?([0-9A-Z]*)$/.exec(code);
+  return m ? { ok: true, code, store: m[1], floor: m[2] || '', serial: m[3] } : { ok: false, code };
+}
+
+const outRecs = async () => (await DB.all('records')).filter(r => r.type === OUT);
+
+function outEnter() {
+  if (!S.out.store) {
+    const saved = JSON.parse(localStorage.getItem('pda.outStore') || 'null');
+    if (saved && saved.sabun === S.user.sabun && saved.day === todayKey()) { S.out.store = saved.store; S.out.storeName = saved.name || ''; }
+  }
+  if (S.out.box && S.out.box.labels.length) toast(`스캔 중이던 박스(라벨 ${S.out.box.labels.length}장)가 남아 있습니다. 이어서 스캔하거나 [박스 완료]를 누르세요.`, 'warn');
+  outRender();
+}
+
+async function outRender() {
+  const o = S.out, has = !!o.store;
+  $('out-s1').classList.toggle('hidden', has);
+  $('out-s1-recent').classList.toggle('hidden', has);
+  $('out-s2').classList.toggle('hidden', !has);
+  const all = await outRecs();
+  if (!has) {
+    // 최근 검수한 매장 (이 기기, 이 작업자)
+    const by = new Map();
+    all.filter(r => r.sabun === S.user.sabun).sort((a, b) => b.time.localeCompare(a.time)).forEach(r => {
+      const x = by.get(r.store) || { store: r.store, name: r.storeName, time: r.time, boxes: new Set() };
+      if (r.result === '일치') x.boxes.add(r.boxId);
+      by.set(r.store, x);
+    });
+    $('out-stores').innerHTML = [...by.values()].slice(0, 5).map(x => `<button type="button" class="it" data-store="${esc(x.store)}">` +
+      `<span class="bc">${esc(x.store)} ${esc(x.name || '')}</span><span class="tm">${esc(fmtTime(x.time))} · ${x.boxes.size}박스</span></button>`).join('');
+    outStoreInfo();
+    focusSel($('out-store'));
+    return;
+  }
+  $('out-code').textContent = o.store;
+  $('out-name').textContent = o.storeName || (S.storeMap.size ? '(매장 마스터에 없는 코드)' : '');
+  document.querySelectorAll('#out-seg button').forEach(b => b.classList.toggle('on', b.dataset.lm === o.labelMode));
+  const multi = o.labelMode === '여러장';
+  $('out-box').classList.toggle('hidden', !multi);
+  $('out-scan').placeholder = multi ? '같은 박스 라벨 계속 스캔' : '박스 라벨 스캔';
+  const mine = all.filter(r => r.sabun === S.user.sabun && r.store === o.store && localDay(r.time) === todayKey())
+    .sort((a, b) => b.time.localeCompare(a.time));
+  $('oc-ok').textContent = new Set(mine.filter(r => r.result === '일치').map(r => r.boxId)).size;
+  $('oc-ng').textContent = mine.filter(r => r.result === '불일치').length;
+  $('oc-dup').textContent = mine.filter(r => r.result === '중복').length;
+  const line = r => `<span class="tag ${esc(r.result)}">${esc(r.result)}</span><span class="bc">R<em class="${r.result === '불일치' ? 'ngc' : ''}">${esc(r.labelStore)}</em>${esc(parseLabel(r.barcode).code.slice(5))}</span>`;
+  $('out-recent').innerHTML = mine.slice(0, 6).map(r => `<div class="it">${line(r)}<span class="tm">${esc(fmtTime(r.time).slice(6))}</span></div>`).join('');
+  if (multi) {
+    const lb = o.box ? o.box.labels : [];
+    $('out-box-title').textContent = lb.length ? '박스 스캔 중' : '첫 라벨을 스캔하세요';
+    $('out-box-n').textContent = `라벨 ${lb.length}장`;
+    $('out-box-list').innerHTML = lb.map((x, i) => `<div class="it"><span class="tag seq">${i + 1}</span><span class="bc">R<em class="${x.result === '불일치' ? 'ngc' : ''}">${esc(x.store)}</em>${esc(x.code.slice(5))}</span><span class="tag ${esc(x.result)}" style="margin:0">${esc(x.result)}</span></div>`).join('');
+    $('out-box-done').textContent = `박스 완료 (라벨 ${lb.length}장) →`;
+  }
+  if (!o.alarm) focusSel($('out-scan'));
+}
+
+function outStoreInfo() {
+  const v = norm($('out-store').value), info = $('out-store-info');
+  const p = parseLabel(v), code = p.ok ? p.store : /^\d{4}$/.test(v) ? v : '';
+  info.className = 'iteminfo';
+  if (!code) { info.textContent = ''; return ''; }
+  const nm = S.storeMap.get(code);
+  if (nm) info.textContent = `${code} · ${nm}`;
+  else { info.className = 'iteminfo bad'; info.textContent = S.storeMap.size ? `${code} · 매장 마스터에 없는 코드` : `${code} · (매장 마스터 없음)`; }
+  return code;
+}
+
+async function outStart(fromCode) {
+  const el = $('out-store');
+  if (fromCode) el.value = fromCode;
+  const code = outStoreInfo();
+  if (!code) return fail(el, '매장코드 숫자 4자리를 입력하거나 이 매장 박스 라벨을 스캔하세요.');
+  const nm = S.storeMap.get(code) || '';
+  if (!nm && S.storeMap.size && !await confirmBox('매장 마스터에 없는 코드', `${code} 은(는) 매장 마스터에 없습니다. 그래도 이 코드로 검수할까요?`, '검수 시작', 'primary')) { focusSel(el); return; }
+  S.out.store = code;
+  S.out.storeName = nm;
+  S.out.labelMode = '1장';
+  S.out.box = null;
+  localStorage.setItem('pda.outStore', JSON.stringify({ sabun: S.user.sabun, day: todayKey(), store: code, name: nm }));
+  el.value = '';
+  $('out-flash').classList.add('hidden');
+  beep(true);
+  outRender();
+}
+
+let flashTimer = 0;
+function outFlash(kind, big, sm) {
+  const f = $('out-flash');
+  f.className = 'flash ' + kind;
+  f.innerHTML = `<div class="big">${esc(big)}</div>${sm ? `<div class="sm">${esc(sm)}</div>` : ''}`;
+  clearTimeout(flashTimer);
+  flashTimer = setTimeout(() => f.classList.add('hidden'), kind === 'ok' ? 1500 : 3000);
+}
+
+function alarmSound() {
+  try {
+    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    const now = actx.currentTime;
+    for (let i = 0; i < 3; i++) {
+      const o = actx.createOscillator(), g = actx.createGain();
+      o.type = 'square';
+      o.frequency.value = i % 2 ? 520 : 300;
+      g.gain.value = 0.14;
+      o.connect(g); g.connect(actx.destination);
+      o.start(now + i * 0.5);
+      o.stop(now + i * 0.5 + 0.38);
+    }
+  } catch (e) { /* 소리 미지원 */ }
+  if (navigator.vibrate) navigator.vibrate([400, 150, 400, 150, 400]);
+}
+
+function dupSound() {
+  beep(true);
+  setTimeout(() => beep(true), 160);
+}
+
+function outAlarm(title, store, label, bc, fmt) {
+  S.out.alarm = true;
+  const a = $('out-alarm');
+  a.classList.toggle('fmt', !!fmt);
+  $('al-title').textContent = title;
+  $('al-cmp').classList.toggle('hidden', !label);
+  $('al-store').textContent = store || '';
+  $('al-label').textContent = label || '';
+  $('al-bc').textContent = bc || '';
+  $('al-ok').textContent = fmt ? '확인' : '확인 (적치 오류)';
+  $('al-sub').textContent = fmt ? '출고 박스 라벨(R로 시작)을 스캔하세요. 기록하지 않았습니다.' : '확인을 누르기 전에는 스캔되지 않습니다. 이 박스는 따로 빼 두세요.';
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  a.classList.remove('hidden');
+  alarmSound();
+}
+
+function outAlarmClose(e) {
+  if (e && e.detail === 0) return;   // 스캐너 Enter 로 눌린 클릭은 무시(손으로 눌러야 닫힘)
+  S.out.alarm = false;
+  $('out-alarm').classList.add('hidden');
+  outRender();
+}
+
+async function outScan() {
+  const el = $('out-scan');
+  const v = norm(el.value);
+  el.value = '';
+  if (!v || S.out.alarm || !S.out.store) return;
+  const p = parseLabel(v);
+  if (!p.ok) { outAlarm('출고 라벨이 아닙니다', '', '', v, true); return; }
+  const o = S.out, multi = o.labelMode === '여러장';
+  const done = (await outRecs()).some(r => r.result !== '중복' && parseLabel(r.barcode).code === p.code);
+  const inBox = multi && o.box && o.box.labels.some(x => x.code === p.code);
+  const base = { type: OUT, store: o.store, storeName: o.storeName, labelStore: p.store, floor: p.floor, barcode: v, note: '' };
+  const newBox = () => `${S.deviceId}-${Date.now().toString(36).toUpperCase()}`;
+  if (done || inBox) {
+    await outSave(Object.assign(base, { result: '중복', boxId: inBox ? o.box.id : newBox(), seq: 1, labelMode: multi ? '여러장' : '1장' }));
+    dupSound();
+    outFlash('dup', '이미 검수한 박스', `${v} · 박스 수에 더하지 않음`);
+    outRender();
+    return;
+  }
+  const result = p.store === o.store ? '일치' : '불일치';
+  let boxId = newBox(), seq = 1;
+  if (multi) {
+    if (!o.box) o.box = { id: boxId, labels: [] };
+    boxId = o.box.id;
+    seq = o.box.labels.length + 1;
+    o.box.labels.push({ code: p.code, store: p.store, result });
+  }
+  await outSave(Object.assign(base, { result, boxId, seq, labelMode: multi ? '여러장' : '1장' }));
+  if (result === '불일치') { outAlarm('다른 매장 박스!', o.store, p.store, v); outRender(); return; }
+  beep(true);
+  if (multi) outFlash('ok', `✔ 일치 ${p.store} · ${seq}번째 라벨`, v);
+  else {
+    const n = new Set((await outRecs()).filter(r => r.sabun === S.user.sabun && r.store === o.store && r.result === '일치' && localDay(r.time) === todayKey()).map(r => r.boxId)).size;
+    outFlash('ok', `✔ 일치 ${p.store}`, `${v} · 오늘 ${n}번째 박스`);
+  }
+  outRender();
+}
+
+async function outSave(o) {
+  const rec = Object.assign({
+    id: uid(), time: new Date().toISOString(), center: S.center.code, sabun: S.user.sabun, name: S.user.name,
+    device: S.deviceId, syncStatus: 'pending', createdAt: Date.now()
+  }, o);
+  await DB.put('records', rec);
+  refreshPending();
+  trySyncSoon();
+}
+
+function outBoxDone() {
+  const o = S.out;
+  if (!o.box || !o.box.labels.length) return fail($('out-scan'), '이 박스의 라벨을 먼저 스캔하세요.');
+  const n = o.box.labels.length, ng = o.box.labels.filter(x => x.result === '불일치').length;
+  o.box = null;
+  o.labelMode = '1장';   // 박스 완료 뒤에는 라벨 1장으로 자동 복귀 (2026-12-04 사용자 결정)
+  beep(true);
+  outFlash('done', `박스 완료 · 라벨 ${n}장`, ng ? `불일치 ${ng}장 포함` : '라벨 1장 모드로 돌아갑니다');
+  outRender();
+}
+
+async function outSetMode(lm) {
+  const o = S.out;
+  if (o.labelMode === lm) return;
+  if (lm === '1장' && o.box && o.box.labels.length) {
+    if (!await confirmBox('박스 완료', `스캔 중인 박스(라벨 ${o.box.labels.length}장)를 완료하고 [라벨 1장]으로 바꿀까요?`, '박스 완료', 'primary')) { focusSel($('out-scan')); return; }
+    outBoxDone();
+    return;
+  }
+  o.labelMode = lm;
+  if (lm === '1장') o.box = null;
+  outRender();
+}
+
+async function outChangeStore() {
+  const o = S.out;
+  if (o.box && o.box.labels.length) {
+    if (!await confirmBox('박스 완료', `스캔 중인 박스(라벨 ${o.box.labels.length}장)를 완료하고 매장을 바꿀까요?`, '박스 완료', 'primary')) { focusSel($('out-scan')); return; }
+    outBoxDone();
+  }
+  const mine = (await outRecs()).filter(r => r.sabun === S.user.sabun && r.store === o.store && localDay(r.time) === todayKey());
+  const ok = mine.filter(r => r.result === '일치'), boxes = new Set(ok.map(r => r.boxId));
+  const multiBoxes = new Set(mine.filter(r => r.labelMode === '여러장' && r.result === '일치').map(r => r.boxId));
+  const times = mine.map(r => r.time).sort();
+  const span = times.length ? `${fmtTime(times[0]).slice(6)}~${fmtTime(times[times.length - 1]).slice(6)}` : '-';
+  const v = await modal({
+    title: `${o.store} ${o.storeName || ''} · 검수 결과`,
+    body: `검수 박스(일치) ${boxes.size}\n└ 라벨 여러 장 박스 ${multiBoxes.size}\n불일치(적치 오류) ${mine.filter(r => r.result === '불일치').length}\n중복 스캔 ${mine.filter(r => r.result === '중복').length}\n검수 시간 ${span}`,
+    buttons: [{ label: '계속 검수', value: false }, { label: '다른 매장 →', value: true, cls: 'primary', primary: true }]
+  });
+  if (!v) { focusSel($('out-scan')); return; }
+  o.store = ''; o.storeName = ''; o.labelMode = '1장'; o.box = null;
+  localStorage.removeItem('pda.outStore');
+  $('out-flash').classList.add('hidden');
+  outRender();
+}
+
+function bindOut() {
+  const st = $('out-store');
+  st.addEventListener('input', outStoreInfo);
+  onEnter(st, () => outStart());
+  $('out-start').onclick = () => outStart();
+  $('out-stores').onclick = e => { const b = e.target.closest('[data-store]'); if (b) outStart(b.dataset.store); };
+  onScan($('out-scan'), outScan, v => parseLabel(v).ok && v.replace(/[^0-9A-Za-z]/g, '').length >= 10);
+  document.querySelectorAll('#out-seg button').forEach(b => b.onclick = () => outSetMode(b.dataset.lm));
+  $('out-box-done').onclick = outBoxDone;
+  $('out-change').onclick = outChangeStore;
+  $('al-ok').addEventListener('click', outAlarmClose);
+  // 경고가 떠 있는 동안 키 입력(스캐너 포함)은 모두 막음
+  document.addEventListener('keydown', e => { if (S.out.alarm) { e.preventDefault(); e.stopPropagation(); } }, true);
+}
+
 /* ============================== 이벤트 연결 ============================== */
 
 function bind() {
@@ -1187,13 +1591,24 @@ function bind() {
 
   // 상단바·메뉴
   $('tb-sync').onclick = () => sync(true);
-  $('tb-menu').onclick = () => $('menu').classList.remove('hidden');
+  $('tb-menu').onclick = () => { renderModeLists(); $('menu').classList.remove('hidden'); };
   $('menu').onclick = e => { if (e.target.id === 'menu') $('menu').classList.add('hidden'); };
-  document.querySelectorAll('[data-menu]').forEach(b => b.onclick = () => {
+  $('tb-home').onclick = goHome;
+  $('tb-title').onclick = openSwitch;
+  $('switch').onclick = e => { if (e.target.id === 'switch') $('switch').classList.add('hidden'); };
+  // 메뉴 화면 버튼·작업 바꾸기·☰ 의 작업 항목 (data-go)
+  document.addEventListener('click', e => {
+    const g = e.target.closest('[data-go]');
+    if (!g) return;
+    if (g.dataset.go === 'home') goHome(); else goMode(g.dataset.go);
+  });
+  $('home-records').onclick = async () => { if (await canLeave('기록 조회')) showScreen('records'); };
+  $('home-sync').onclick = () => sync(true);
+  document.querySelectorAll('[data-menu]').forEach(b => b.onclick = async () => {
     $('menu').classList.add('hidden');
     const a = b.dataset.menu;
-    if (a === 'work') { showScreen('work'); setMode(S.mode); }
-    else if (a === 'records') showScreen('records');
+    if (a === 'home') goHome();
+    else if (a === 'records') { if (await canLeave('기록 조회')) showScreen('records'); }
     else if (a === 'sync') sync(true);
     else if (a === 'info') showInfo();
     else if (a === 'logout') logout(false);
@@ -1209,8 +1624,8 @@ function bind() {
     focusSel(el);
   });
 
-  // 모드 탭
-  document.querySelectorAll('.mode-tabs button').forEach(b => b.onclick = () => setMode(b.dataset.mode));
+  // 출고박스 검수
+  bindOut();
 
   // 입고
   onScan($('ib-barcode'), async () => {
@@ -1245,7 +1660,7 @@ function bind() {
   $('ib-exp').addEventListener('input', () => showExp($('ib-exp'), $('ib-exp-view')));
   $('ib-save').onclick = ibSave;
 
-  // 빈병합
+  // 병합이동
   onScan($('bin-from'), binFixFrom, knownCell);
   $('bin-from-next').onclick = binFixFrom;
   document.querySelectorAll('#bin-s2 .seg button').forEach(b => b.onclick = () => {
@@ -1298,6 +1713,15 @@ function bind() {
   $('rc-csv').onclick = downloadCsv;
 
   // 네트워크·유휴
+  // PDA 뒤로가기 키: 작업 화면·기록 조회 → 메뉴 화면, 메뉴 화면에서는 무시(앱이 꺼지지 않게). 항상 한 칸을 남겨 둠
+  history.pushState({ pda: 1 }, '');
+  window.addEventListener('popstate', () => {
+    history.pushState({ pda: 1 }, '');
+    if (S.out.alarm || !$('modal').classList.contains('hidden')) return;
+    if (!$('switch').classList.contains('hidden')) { $('switch').classList.add('hidden'); return; }
+    if (!$('menu').classList.contains('hidden')) { $('menu').classList.add('hidden'); return; }
+    if (S.user && (S.screen === 'work' || S.screen === 'records') && S.user.role !== '조회자') goHome();
+  });
   window.addEventListener('online', () => { updateNet(); trySyncSoon(); });
   window.addEventListener('offline', updateNet);
   ['pointerdown', 'keydown'].forEach(ev => document.addEventListener(ev, touchActive, true));
