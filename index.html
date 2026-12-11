@@ -179,15 +179,17 @@
           <button type="button" data-lm="여러장">라벨 여러 장 (연속)</button>
         </div>
         <div class="row"><input id="out-scan" class="scan" inputmode="none" autocomplete="off" placeholder="박스 라벨 스캔"><button class="kbd" data-for="out-scan" type="button">⌨</button></div>
+        <button id="out-man-open" class="manbtn" type="button"><span class="ic">✎</span>라벨 없는 박스 수량 입력</button>
         <div id="out-flash" class="flash hidden"></div>
         <div id="out-box" class="boxcard hidden">
           <div class="h"><span id="out-box-title">박스 스캔 중</span><span id="out-box-n">라벨 0장</span></div>
           <div id="out-box-list" class="olist"></div>
           <button id="out-box-done" class="btn orange big" type="button">박스 완료 →</button>
         </div>
-        <div class="counts">
-          <div class="ok">일치(박스)<b id="oc-ok">0</b></div><div class="ng">불일치<b id="oc-ng">0</b></div><div>중복<b id="oc-dup">0</b></div>
+        <div class="counts c4">
+          <div class="ok">일치<b id="oc-ok">0</b></div><div class="mn">수기<b id="oc-man">0</b></div><div class="ng">불일치<b id="oc-ng">0</b></div><div>중복<b id="oc-dup">0</b></div>
         </div>
+        <div class="totline"><span id="oc-tot-k">총 박스 (일치 0 + 수기 0)</span><b id="oc-tot">0</b></div>
         <div class="recent"><div class="recent-title">최근 스캔 (이 매장 · 오늘)</div><div id="out-recent" class="olist"></div></div>
       </div>
     </div>
@@ -256,6 +258,22 @@
   <div id="al-bc" class="al-bc"></div>
   <button id="al-ok" class="al-go" type="button" tabindex="-1">확인 (적치 오류)</button>
   <div id="al-sub" class="al-sub">확인을 누르기 전에는 스캔되지 않습니다</div>
+</div>
+
+<!-- 라벨 없는 박스 수기 입력 (아래에서 올라오는 창, 손으로만 입력 · 스캐너 입력 무시) -->
+<div id="out-man" class="mansheet-wrap hidden">
+  <div class="mansheet">
+    <div class="ms-head"><b>라벨 없는 박스</b><span id="om-store"></span></div>
+    <div class="ms-step"><button id="om-minus" type="button" class="mi">−</button><div class="val"><span id="om-val">0</span><small>박스</small></div><button id="om-plus" type="button" class="pl">+1</button></div>
+    <div id="om-keys" class="ms-keys">
+      <button type="button" data-k="1">1</button><button type="button" data-k="2">2</button><button type="button" data-k="3">3</button><button type="button" data-k="del" class="fn">지움</button>
+      <button type="button" data-k="4">4</button><button type="button" data-k="5">5</button><button type="button" data-k="6">6</button><button type="button" data-k="0">0</button>
+      <button type="button" data-k="7">7</button><button type="button" data-k="8">8</button><button type="button" data-k="9">9</button><button type="button" data-k="clr" class="fn">처음부터</button>
+    </div>
+    <div class="ms-lbl">사유 (선택)</div>
+    <div id="om-reasons" class="ms-chips"><button type="button" data-r="라벨 없음">라벨 없음</button><button type="button" data-r="라벨 훼손·안 읽힘">라벨 훼손·안 읽힘</button><button type="button" data-r="기타">기타</button></div>
+    <div class="ms-acts"><button id="om-cancel" type="button" class="cc">취소</button><button id="om-save" type="button" class="sv">저장</button></div>
+  </div>
 </div>
 
 <!-- 공용 대화상자 -->
