@@ -2,7 +2,7 @@
 /* PDA V2 (국내입고·해외입고·병합이동·출고박스 검수) - 오프라인 우선 웹앱
  * 기록은 PDA(IndexedDB)에 먼저 저장하고, 와이파이 구역에서 [업로드]하면 Google 시트로 전송합니다. */
 
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.2.0';
 const CFG = window.PDA_CONFIG || {};
 const $ = id => document.getElementById(id);
 const TYPES_INBOUND = ['국내입고', '해외입고'];
@@ -17,6 +17,12 @@ const OUT = '출고검수';
 const LEGACY_TYPE = { '빈병합': '병합이동' };
 const normType = ty => LEGACY_TYPE[ty] || ty;
 const modeOf = k => MODES.find(m => m.k === k);
+// 사번별 메뉴 권한 (2026-12-11): [사용자] 탭에서 체크된 메뉴만. 관리자는 전체. 예전 프로필(menus 없음)은 전체
+const myModes = () => {
+  if (!S.user || S.user.role === '관리자' || !Array.isArray(S.user.menus)) return MODES;
+  return MODES.filter(m => S.user.menus.includes(m.k));
+};
+const canUse = k => myModes().some(m => m.k === normType(k));
 
 const S = {
   user: null, center: null, master: null, bcMap: new Map(), deviceId: '', deviceSalt: '',
@@ -283,7 +289,7 @@ async function saveMaster(m) {
   for (const sab of Object.keys(vers)) {
     const a = active.get(sab);
     if (!a) delete vers[sab];
-    else Object.assign(vers[sab].profile, { name: a.n, role: a.r, center: a.c });
+    else Object.assign(vers[sab].profile, { name: a.n, role: a.r, center: a.c }, Array.isArray(a.m) ? { menus: a.m } : {});
   }
   await DB.kvSet('verifiers', vers);
   if (S.user && !active.has(S.user.sabun) && (S.master.activeUsers || []).length) {
@@ -292,8 +298,15 @@ async function saveMaster(m) {
   } else if (S.user && active.has(S.user.sabun)) {
     const a = active.get(S.user.sabun);
     const roleChanged = a.r !== S.user.role;
-    Object.assign(S.user, { name: a.n, role: a.r, center: a.c });
+    const menusChanged = Array.isArray(a.m) && (S.user.menus || []).join() !== a.m.join();
+    Object.assign(S.user, { name: a.n, role: a.r, center: a.c }, Array.isArray(a.m) ? { menus: a.m } : {});
     if (roleChanged) { toast('역할이 변경되어 화면을 다시 엽니다.', 'warn'); applyRoleUI(); }
+    else if (menusChanged) {
+      // 지금 작업 중인 메뉴가 꺼졌으면 메뉴 화면으로 (입력 중이던 내용·장바구니는 PDA에 그대로 남음)
+      if (S.screen === 'work' && !canUse(S.mode)) { toast('이 메뉴 사용 권한이 해제되어 메뉴 화면으로 돌아갑니다.', 'warn'); showScreen('home'); }
+      else if (S.screen === 'home') renderHome();
+      else toast('사용할 수 있는 메뉴가 바뀌었습니다.', 'warn');
+    }
   }
 }
 
@@ -632,7 +645,12 @@ async function renderHome() {
   const today = todayKey();
   const mine = (await DB.all('records')).filter(r => r.sabun === S.user.sabun && localDay(r.time) === today);
   const last = normType(localStorage.getItem('pda.mode') || '');
-  $('home-tiles').innerHTML = MODES.map(m => {
+  const modes = myModes();
+  if (!modes.length) {
+    $('home-tiles').innerHTML = '<div class="empty" style="grid-column:1/-1">사용할 수 있는 메뉴가 없습니다.<br>관리자에게 메뉴 권한을 요청하세요.</div>';
+    return;
+  }
+  $('home-tiles').innerHTML = modes.map(m => {
     let s;
     if (m.k === OUT) {
       const boxes = outTotals(mine.filter(r => r.type === OUT)).total;
@@ -648,9 +666,9 @@ async function renderHome() {
 }
 
 function renderModeLists() {
-  $('switch-list').innerHTML = MODES.map(m => `<button type="button" class="sw-o c-${m.k}${m.k === S.mode && S.screen === 'work' ? ' cur' : ''}" data-go="${m.k}">` +
+  $('switch-list').innerHTML = myModes().map(m => `<button type="button" class="sw-o c-${m.k}${m.k === S.mode && S.screen === 'work' ? ' cur' : ''}" data-go="${m.k}">` +
     `<span class="ic"><svg><use href="#${m.icon}"/></svg></span>${m.n} ${m.label}${m.k === S.mode && S.screen === 'work' ? '<span class="ck">지금 작업 ✔</span>' : ''}</button>`).join('');
-  $('menu-modes').innerHTML = '<div class="menu-g">작업</div>' + MODES.map(m =>
+  $('menu-modes').innerHTML = '<div class="menu-g">작업</div>' + myModes().map(m =>
     `<button type="button" class="menu-item${m.k === S.mode && S.screen === 'work' ? ' cur' : ''}" data-go="${m.k}">${m.n} ${m.label}</button>`).join('');
 }
 
@@ -673,6 +691,7 @@ async function canLeave(target) {
 async function goMode(k) {
   $('switch').classList.add('hidden');
   $('menu').classList.add('hidden');
+  if (!canUse(k)) { toast('이 메뉴를 사용할 권한이 없습니다. 관리자에게 요청하세요.', 'err'); return; }
   if (S.screen === 'work' && S.mode === normType(k)) { setMode(k); return; }
   if (!await canLeave(modeOf(normType(k)) ? modeOf(normType(k)).label : k)) return;
   setMode(k);
