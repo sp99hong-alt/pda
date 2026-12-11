@@ -2,7 +2,7 @@
 /* PDA V2 (국내입고·해외입고·병합이동·출고박스 검수) - 오프라인 우선 웹앱
  * 기록은 PDA(IndexedDB)에 먼저 저장하고, 와이파이 구역에서 [업로드]하면 Google 시트로 전송합니다. */
 
-const APP_VERSION = '2.2.0';
+const APP_VERSION = '2.2.1';
 const CFG = window.PDA_CONFIG || {};
 const $ = id => document.getElementById(id);
 const TYPES_INBOUND = ['국내입고', '해외입고'];
@@ -608,6 +608,7 @@ function idleCheck() {
 
 function showScreen(name) {
   S.screen = name;
+  if (name === 'login' || name === 'home') setTimeout(reloadIfUpdated, 0);
   ['login', 'home', 'work', 'records'].forEach(n => $('scr-' + n).classList.toggle('hidden', n !== name));
   const work = name === 'work';
   if (!work) delete document.body.dataset.mode;
@@ -1898,7 +1899,23 @@ async function init() {
   focusSel($('lg-sabun'));
 }
 
+// 새 버전 서비스 워커가 자리를 잡으면 페이지를 다시 읽어 새 화면을 바로 적용 (2026-12-11).
+// 작업 화면에서 입력 중일 수 있으므로 로그인·메뉴 화면일 때만 바로, 아니면 메뉴 화면으로 갈 때 다시 읽음
+let swReload = false;
+function reloadIfUpdated() {
+  if (!swReload || (S.screen !== 'login' && S.screen !== 'home')) return;
+  // 메모리에만 있는 작업(병합이동 장바구니·확인 대기, 출고검수 라벨 여러 장 박스)이 남아 있으면 미룸
+  if (S.bin.basket.length || S.bin.pending || (S.out.box && S.out.box.labels.length)) return;
+  swReload = false;
+  location.reload();
+}
 if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+  const hadController = !!navigator.serviceWorker.controller;   // 처음 설치 때는 다시 읽을 필요 없음
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController) return;
+    swReload = true;
+    reloadIfUpdated();
+  });
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {}));
 }
 init();
